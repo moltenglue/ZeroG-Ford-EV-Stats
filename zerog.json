@@ -1,0 +1,270 @@
+{
+  "format": 12,
+  "name": "ZeroG Ford EV Stats",
+  "modules": [
+    {
+      "id": "ford-ev-stats",
+      "name": "Ford EV Stats",
+      "version": "0.1.0",
+      "author": "moltenglue",
+      "description": "Subtle EV battery kWh remaining, SoC, and daily estimated usable capacity log for Ford F-150 Lightning and Mustang Mach-E (passive bus-0 CAN).",
+      "notes": "Reads passive bus-0 CAN frames (0x24C, 0x458, 0x24B, 0x07A). Energy kWh (0x458) is confirmed on F-150 Lightning in BluePilot and auto-detected on Mach-E. Estimated health is derived from passive usable kWh / SoC and varies with pack temperature; it is not BECM UDS 0x490C reported SoH.",
+      "experimental": true,
+      "pictures": [
+        "pictures/onroad_ui.jpg",
+        "pictures/galaxy_dashboard.jpg",
+        "pictures/galaxy_settings.jpg"
+      ],
+      "settings": [
+        {
+          "id": "enableService",
+          "type": "toggle",
+          "label": "Monitor EV CAN bus",
+          "default": true,
+          "description": "Enable receive-only bus-0 CAN monitoring and daily capacity logging."
+        },
+        {
+          "id": "showRoadKwh",
+          "type": "toggle",
+          "label": "Show kWh remaining on road",
+          "default": true,
+          "description": "Display a compact kWh remaining (and optional SoC %) card on the left side while driving."
+        },
+        {
+          "id": "showRoadHealth",
+          "type": "toggle",
+          "label": "Show est. health on road",
+          "default": true,
+          "description": "Display a compact estimated usable pack health card on the right side while driving."
+        },
+        {
+          "id": "showHomeWidget",
+          "type": "toggle",
+          "label": "Show EV widget on home screen",
+          "default": true,
+          "description": "Display the EV battery tile on the comma Home screen."
+        },
+        {
+          "id": "showGalaxyDashboard",
+          "type": "toggle",
+          "label": "Show Galaxy dashboard & daily log",
+          "default": true,
+          "description": "Display EV summary cards, CAN signal diagnostics, and daily trend charts in Galaxy."
+        },
+        {
+          "id": "packProfile",
+          "type": "select",
+          "label": "Battery pack preset",
+          "default": "F-150 Lightning ER (131 kWh)",
+          "choices": [
+            "F-150 Lightning ER (131 kWh)",
+            "F-150 Lightning Flash/ER (123 kWh)",
+            "F-150 Lightning SR (98 kWh)",
+            "Mustang Mach-E ER (91 kWh)",
+            "Mustang Mach-E SR LFP (72 kWh)",
+            "Mustang Mach-E SR NCM (70 kWh)",
+            "Custom (use slider below)"
+          ],
+          "description": "Rated usable pack size used to compute estimated usable pack health %."
+        },
+        {
+          "id": "customPackKwh",
+          "type": "slider",
+          "label": "Custom usable pack size (kWh)",
+          "min": 50,
+          "max": 160,
+          "step": 1,
+          "default": 131,
+          "description": "Used when Battery pack preset is set to Custom (use slider below)."
+        },
+        {
+          "id": "roadShowSocPct",
+          "type": "toggle",
+          "label": "Show SoC % beside kWh on road",
+          "default": true,
+          "description": "Append rounded SoC percentage next to kWh remaining on the compact road card."
+        },
+        {
+          "id": "tempUnit",
+          "type": "select",
+          "label": "Pack temperature unit",
+          "default": "F",
+          "choices": [
+            "F",
+            "C"
+          ],
+          "description": "Unit for battery pack temperature in Home and Galaxy readouts."
+        },
+        {
+          "id": "estimateKwhFallback",
+          "type": "toggle",
+          "label": "Estimate kWh if 0x458 absent",
+          "default": false,
+          "description": "Opt-in fallback for vehicles without 0x458 energy broadcast; values are prefixed with ~."
+        }
+      ],
+      "port": {
+        "platforms": [],
+        "dashcam": false,
+        "firmware": {},
+        "extension": {
+          "version": 1,
+          "access": [
+            "actions",
+            "can",
+            "display",
+            "python",
+            "storage"
+          ],
+          "service": {
+            "events": [
+              "startup",
+              "can",
+              "tick",
+              "offroad",
+              "action"
+            ],
+            "mode": "always",
+            "period": 60,
+            "can": [
+              [
+                0,
+                122
+              ],
+              [
+                0,
+                587
+              ],
+              [
+                0,
+                588
+              ],
+              [
+                0,
+                1112
+              ]
+            ],
+            "when": "enableService"
+          },
+          "views": [
+            {
+              "id": "road_kwh",
+              "surface": "road",
+              "position": "left",
+              "style": "compact",
+              "accent": "#4CD995",
+              "font": "mono",
+              "title": "EV Battery",
+              "key": "road_kwh",
+              "when": "showRoadKwh",
+              "animation": "none"
+            },
+            {
+              "id": "road_health",
+              "surface": "road",
+              "position": "right",
+              "style": "compact",
+              "accent": "#6EA8FE",
+              "font": "mono",
+              "title": "Est. Health",
+              "key": "road_health",
+              "when": "showRoadHealth",
+              "animation": "none"
+            },
+            {
+              "id": "home_ev",
+              "surface": "home",
+              "position": "left",
+              "style": "compact",
+              "accent": "#4CD995",
+              "font": "mono",
+              "title": "EV Battery",
+              "key": "home_kwh",
+              "open": "home_health",
+              "when": "showHomeWidget"
+            },
+            {
+              "id": "home_health",
+              "surface": "galaxy",
+              "page": "home_health",
+              "style": "compact",
+              "accent": "#6EA8FE",
+              "font": "mono",
+              "title": "Est. Health",
+              "key": "home_health",
+              "when": "showHomeWidget"
+            },
+            {
+              "id": "galaxy_soc",
+              "surface": "galaxy.home",
+              "style": "card",
+              "accent": "#4CD995",
+              "font": "mono",
+              "title": "EV Battery",
+              "key": "galaxy_soc",
+              "open": "galaxy_history",
+              "when": "showGalaxyDashboard"
+            },
+            {
+              "id": "galaxy_health_trend",
+              "surface": "galaxy",
+              "style": "card",
+              "accent": "#6EA8FE",
+              "font": "mono",
+              "title": "Est. Pack Health (Daily)",
+              "key": "galaxy_health",
+              "chart": "health_chart",
+              "open": "galaxy_history",
+              "when": "showGalaxyDashboard"
+            },
+            {
+              "id": "galaxy_signals",
+              "surface": "galaxy",
+              "style": "compact",
+              "accent": "#A78BFA",
+              "font": "mono",
+              "title": "CAN Signal Status",
+              "key": "signal_status",
+              "when": "showGalaxyDashboard"
+            },
+            {
+              "id": "galaxy_history",
+              "surface": "galaxy",
+              "page": "history",
+              "style": "card",
+              "accent": "#6EA8FE",
+              "font": "mono",
+              "title": "Daily Capacity Log",
+              "key": "daily_summary",
+              "chart": "kwh_chart",
+              "action": "clear_log",
+              "when": "showGalaxyDashboard"
+            }
+          ]
+        }
+      },
+      "files": [
+        {
+          "path": "extension/service.py",
+          "size": 21864,
+          "sha256": "ad2a23cfe81f7c7803e20f430b9e3dea25f02d93e276d2182d3b7a8c12aa6772"
+        },
+        {
+          "path": "pictures/galaxy_dashboard.jpg",
+          "size": 84485,
+          "sha256": "d0cec2b84a57f05cd867ec06c32d200e92dd1535f5e759293271707add7165fa"
+        },
+        {
+          "path": "pictures/galaxy_settings.jpg",
+          "size": 95959,
+          "sha256": "22aa98dccb8b803974add0d91290111ff0e7beb029fa9538419d8e1524287349"
+        },
+        {
+          "path": "pictures/onroad_ui.jpg",
+          "size": 228337,
+          "sha256": "915507a972256d80d70477a0a24b353d6ca167260faf3420a9b080d0ce1440b7"
+        }
+      ]
+    }
+  ]
+}

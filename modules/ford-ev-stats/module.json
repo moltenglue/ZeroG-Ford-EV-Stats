@@ -1,10 +1,10 @@
 {
   "id": "ford-ev-stats",
   "name": "Ford EV Stats",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "moltenglue",
-  "description": "Subtle EV battery kWh remaining, SoC, and daily estimated usable capacity log for Ford F-150 Lightning and Mustang Mach-E (passive bus-0 CAN).",
-  "notes": "Reads passive bus-0 CAN frames (0x24C, 0x458, 0x24B, 0x07A). Energy kWh (0x458) is confirmed on F-150 Lightning in BluePilot and auto-detected on Mach-E. Estimated health is derived from passive usable kWh / SoC and varies with pack temperature; it is not BECM UDS 0x490C reported SoH.",
+  "description": "Subtle EV battery kWh remaining widget for Ford F-150 Lightning and Mustang Mach-E (passive bus-0 CAN).",
+  "notes": "Reads receive-only passive bus-0 CAN frames (0x458 energy remaining, 0x24C SoC and pack temp, 0x07A voltage, 0x24B coolant temp). Energy kWh (0x458) is confirmed on F-150 Lightning in BluePilot and auto-detected on Mustang Mach-E; opt-in ~kWh fallback from SoC is off by default. Disable or uninstall anytime in Galaxy -> ZeroG -> Installed.",
   "experimental": true,
   "pictures": [
     "pictures/onroad_ui.jpg",
@@ -17,7 +17,7 @@
       "type": "toggle",
       "label": "Monitor EV CAN bus",
       "default": true,
-      "description": "Enable receive-only bus-0 CAN monitoring and daily capacity logging."
+      "description": "Enable receive-only bus-0 CAN monitoring for battery kWh remaining."
     },
     {
       "id": "showRoadKwh",
@@ -27,51 +27,18 @@
       "description": "Display a compact kWh remaining card on the left side while driving."
     },
     {
-      "id": "showRoadHealth",
-      "type": "toggle",
-      "label": "Show est. health on road",
-      "default": true,
-      "description": "Display a compact estimated SOH card on the right side while driving."
-    },
-    {
       "id": "showHomeWidget",
       "type": "toggle",
       "label": "Show EV widget on home screen",
       "default": true,
-      "description": "Display the EV battery tile on the comma Home screen."
+      "description": "Display the battery kWh remaining tile on the comma Home screen."
     },
     {
       "id": "showGalaxyDashboard",
       "type": "toggle",
-      "label": "Show Galaxy dashboard & daily log",
+      "label": "Show Galaxy battery card",
       "default": true,
-      "description": "Display EV summary cards, CAN signal diagnostics, and daily trend charts in Galaxy."
-    },
-    {
-      "id": "packProfile",
-      "type": "select",
-      "label": "Battery pack preset",
-      "default": "F-150 Lightning ER (131 kWh)",
-      "choices": [
-        "F-150 Lightning ER (131 kWh)",
-        "F-150 Lightning Flash/ER (123 kWh)",
-        "F-150 Lightning SR (98 kWh)",
-        "Mustang Mach-E ER (91 kWh)",
-        "Mustang Mach-E SR LFP (72 kWh)",
-        "Mustang Mach-E SR NCM (70 kWh)",
-        "Custom (use slider below)"
-      ],
-      "description": "Rated usable pack size used to compute estimated usable pack health %."
-    },
-    {
-      "id": "customPackKwh",
-      "type": "slider",
-      "label": "Custom usable pack size (kWh)",
-      "min": 50,
-      "max": 160,
-      "step": 1,
-      "default": 131,
-      "description": "Used when Battery pack preset is set to Custom (use slider below)."
+      "description": "Display battery kWh remaining, pack telemetry, and CAN signal diagnostics in Galaxy."
     },
     {
       "id": "roadShowSocPct",
@@ -97,12 +64,37 @@
       "label": "Estimate kWh if 0x458 absent",
       "default": false,
       "description": "Opt-in fallback for vehicles without 0x458 energy broadcast; values are prefixed with ~."
+    },
+    {
+      "id": "packProfile",
+      "type": "select",
+      "label": "Battery pack preset",
+      "default": "F-150 Lightning ER (131 kWh)",
+      "choices": [
+        "F-150 Lightning ER (131 kWh)",
+        "F-150 Lightning Flash/ER (123 kWh)",
+        "F-150 Lightning SR (98 kWh)",
+        "Mustang Mach-E ER (91 kWh)",
+        "Mustang Mach-E SR LFP (72 kWh)",
+        "Mustang Mach-E SR NCM (70 kWh)",
+        "Custom (use slider below)"
+      ],
+      "description": "Rated usable pack size used only when Estimate kWh if 0x458 absent is enabled."
+    },
+    {
+      "id": "customPackKwh",
+      "type": "slider",
+      "label": "Custom usable pack size (kWh)",
+      "min": 50,
+      "max": 160,
+      "step": 1,
+      "default": 131,
+      "description": "Used when Battery pack preset is set to Custom (use slider below)."
     }
   ],
   "extension": {
     "version": 1,
     "access": [
-      "actions",
       "can",
       "display",
       "python",
@@ -113,8 +105,7 @@
         "startup",
         "can",
         "tick",
-        "offroad",
-        "action"
+        "offroad"
       ],
       "mode": "always",
       "period": 60,
@@ -140,18 +131,6 @@
         "animation": "none"
       },
       {
-        "id": "road_health",
-        "surface": "road",
-        "position": "right",
-        "style": "compact",
-        "accent": "#6EA8FE",
-        "font": "bold",
-        "title": "Est. SOH",
-        "key": "road_health",
-        "when": "showRoadHealth",
-        "animation": "none"
-      },
-      {
         "id": "home_ev",
         "surface": "home",
         "position": "left",
@@ -160,42 +139,39 @@
         "font": "bold",
         "title": "Battery",
         "key": "home_kwh",
-        "open": "home_health",
+        "open": "home_pack",
         "when": "showHomeWidget"
       },
       {
-        "id": "home_health",
+        "id": "home_pack",
         "surface": "galaxy",
-        "page": "home_health",
+        "page": "home_pack",
         "style": "compact",
-        "accent": "#6EA8FE",
+        "accent": "#4CD995",
         "font": "bold",
-        "title": "Est. SOH",
-        "key": "home_health",
+        "title": "Pack",
+        "key": "home_pack",
         "when": "showHomeWidget"
       },
       {
-        "id": "galaxy_soc",
+        "id": "galaxy_home_kwh",
         "surface": "galaxy.home",
         "style": "card",
         "accent": "#4CD995",
         "font": "bold",
         "title": "Battery Remaining",
         "key": "galaxy_kwh",
-        "open": "galaxy_history",
+        "open": "galaxy_details",
         "when": "showGalaxyDashboard"
       },
       {
-        "id": "galaxy_health_trend",
+        "id": "galaxy_kwh",
         "surface": "galaxy",
-        "style": "card",
-        "accent": "#6EA8FE",
+        "style": "hero",
+        "accent": "#4CD995",
         "font": "bold",
-        "title": "Est. SOH (Daily)",
-        "text": "Passive CAN estimate (not UDS 0x490C)",
-        "key": "galaxy_soh",
-        "chart": "health_chart",
-        "open": "galaxy_history",
+        "title": "Battery Remaining",
+        "key": "galaxy_kwh",
         "when": "showGalaxyDashboard"
       },
       {
@@ -216,20 +192,6 @@
         "font": "mono",
         "title": "CAN Signal Status",
         "key": "signal_status",
-        "when": "showGalaxyDashboard"
-      },
-      {
-        "id": "galaxy_history",
-        "surface": "galaxy",
-        "page": "history",
-        "style": "hero",
-        "accent": "#6EA8FE",
-        "font": "bold",
-        "title": "Daily Capacity Log",
-        "text": "Passive full-pack kWh daily average",
-        "key": "daily_summary",
-        "chart": "kwh_chart",
-        "action": "clear_log",
         "when": "showGalaxyDashboard"
       }
     ]

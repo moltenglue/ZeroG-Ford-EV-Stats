@@ -1,7 +1,7 @@
 """Ford EV Stats ZeroG Extension service (passive bus-0 CAN only).
 
-Decodes traction-battery signals confirmed in BluePilot for Ford F-150 Lightning
-and auto-detects availability on Mustang Mach-E:
+Decodes traction-battery kWh remaining and pack telemetry confirmed in BluePilot
+for Ford F-150 Lightning and auto-detects availability on Mustang Mach-E:
   0x07A (122)  Battery_Traction_1_FD1: pack voltage (17|10@0+ * 0.5 V)
   0x24B (587)  Battery_Traction_3_FD1: coolant temp (41|8@0+ * 0.5 - 60 C)
   0x24C (588)  Battery_Traction_4_FD1: BMS SoC (29|14@0+ * 0.01 %),
@@ -9,12 +9,10 @@ and auto-detects availability on Mustang Mach-E:
                                        pack temp (9|10@0+ * 0.5 - 50 C)
   0x458 (1112) Battery_Traction_6_FD1: energy left (31|12@0+ * 0.05 kWh)
 
-Note: Ford's reported battery State of Health (BECM UDS 0x7E4 DID 0x490C) is not
-broadcast passively on bus 0 and cannot be polled by ZeroG extensions. This
-service logs an estimated usable full-pack capacity (energy_kwh / soc) daily as
-a passive proxy and labels it explicitly as an estimate.
+Note: State of Health (SOH) and daily capacity logging are intentionally omitted
+because Ford's reported HVBAT_SOH requires active BECM UDS 0x7E4 DID 0x490C
+polling over OBD-II, which receive-only ZeroG extensions cannot perform.
 """
-from datetime import datetime, timezone
 import json
 import math
 import time
@@ -35,19 +33,10 @@ PACK_PROFILES = {
 DEFAULT_PACK_KWH = 131.0
 CUSTOM_PACK_CHOICE = "Custom (use slider below)"
 
-MIN_VALID_WALL_TIME = 1704067200  # 2024-01-01T00:00:00Z
 SAVE_INTERVAL_S = 60.0
 STALE_AFTER_S = 30.0
-MAX_DAILY_DAYS = 120
 MAX_STATE_BYTES = 7200
-MAX_CHART_POINTS = 64
 MAX_STR_LEN = 128
-
-MIN_EST_SOC_PCT = 20.0
-MIN_FULL_KWH = 20.0
-MAX_FULL_KWH = 200.0
-MIN_HEALTH_PCT = 40.0
-MAX_HEALTH_PCT = 115.0
 
 _LIVE = {}
 
@@ -241,113 +230,37 @@ def _state_size(state: dict) -> int:
   return len(json.dumps(state, separators=(",", ":"), allow_nan=False).encode())
 
 
-def _prune_and_save(context, now_mono: float) -> None:
-  daily = context.state.get("daily")
-  if isinstance(daily, dict):
-    keys = sorted(k for k in daily if isinstance(k, str))
-    for k in list(keys):
-      if len(daily) <= MAX_DAILY_DAYS and _state_size(context.state) <= MAX_STATE_BYTES:
-        break
-      daily.pop(k, None)
-      keys.pop(0)
-    while keys and _state_size(context.state) > MAX_STATE_BYTES:
-      daily.pop(keys.pop(0), None)
+def _save_state(context, now_mono: float) -> None:
+  context.state.pop("daily", None)
+  last = context.state.get("last")
+  if isinstance(last, dict):
+    for legacy_key in ("full_kwh", "health_pct", "date"):
+      last.pop(legacy_key, None)
   if _state_size(context.state) > MAX_STATE_BYTES:
-    # Last-resort safeguard if extra keys ever grew beyond the ZeroG packet cap.
-    last = context.state.get("last")
+    # Safeguard if extra keys ever grew beyond the ZeroG packet cap.
     context.state.clear()
     if isinstance(last, dict):
       context.state["last"] = last
+    if _state_size(context.state) > MAX_STATE_BYTES:
+      context.state.clear()
   context.save()
   _LIVE["last_save_mono"] = now_mono
   _LIVE["dirty"] = False
 
 
-def _ensure_daily(state: dict) -> dict:
-  daily = state.get("daily")
-  if not isinstance(daily, dict):
-    daily = {}
-    state["daily"] = daily
-  return daily
-
-
-def _compute_estimate(energy_kwh: float | None, soc: float | None, rated_kwh: float):
-  """Return (est_full_kwh, est_health_pct_or_None, out_of_range_bool)."""
-  if not _is_finite_num(energy_kwh) or not _is_finite_num(soc) or float(soc) < MIN_EST_SOC_PCT:
-    return None, None, False
-  est_full = float(energy_kwh) / (float(soc) / 100.0)
-  if not (MIN_FULL_KWH <= est_full <= MAX_FULL_KWH):
-    return None, None, False
-  est_full = round(est_full, 2)
-  pct = round(est_full / rated_kwh * 100.0, 1)
-  if MIN_HEALTH_PCT <= pct <= MAX_HEALTH_PCT:
-    return est_full, pct, False
-  return est_full, None, True
-
-
-def _record_daily(context, wall_now: float, soc: float | None, energy_kwh: float | None,
-                  est_full: float | None, est_pct: float | None, pack_c: float | None) -> bool:
-  """Update daily incremental mean; return True if a new date key was created."""
-  if not _is_finite_num(wall_now) or wall_now < MIN_VALID_WALL_TIME:
-    return False
-  if est_full is None:
-    return False
-  date_key = datetime.fromtimestamp(float(wall_now), timezone.utc).strftime("%Y-%m-%d")
-  daily = _ensure_daily(context.state)
-  is_new = date_key not in daily
-  rec = daily.get(date_key)
-  if not isinstance(rec, dict):
-    rec = {"n": 0}
-  n_old = rec.get("n", 0)
-  if type(n_old) is not int or n_old < 0:
-    n_old = 0
-  n_new = n_old + 1
-  prev_k = rec.get("k")
-  if _is_finite_num(prev_k) and n_old > 0:
-    rec["k"] = round((float(prev_k) * n_old + est_full) / n_new, 2)
-  else:
-    rec["k"] = round(est_full, 2)
-  if est_pct is not None:
-    prev_h = rec.get("h")
-    if _is_finite_num(prev_h) and n_old > 0:
-      rec["h"] = round((float(prev_h) * n_old + est_pct) / n_new, 1)
-    else:
-      rec["h"] = round(est_pct, 1)
-  else:
-    rec.pop("h", None)
-  if _is_finite_num(pack_c):
-    prev_t = rec.get("t")
-    if _is_finite_num(prev_t) and n_old > 0:
-      rec["t"] = round((float(prev_t) * n_old + float(pack_c)) / n_new, 1)
-    else:
-      rec["t"] = round(float(pack_c), 1)
-  if _is_finite_num(soc):
-    rec["s"] = round(float(soc), 1)
-  if _is_finite_num(energy_kwh):
-    rec["e"] = round(float(energy_kwh), 1)
-  rec["n"] = n_new
-  daily[date_key] = rec
-  _LIVE["dirty"] = True
-  return is_new
-
-
-def _update_last(state: dict, wall_now: float, soc: float | None, soc_src: str | None,
-                 energy_kwh: float | None, est_full: float | None, est_pct: float | None,
-                 pack_c: float | None, coolant_c: float | None, volt: float | None,
+def _update_last(state: dict, soc: float | None, soc_src: str | None,
+                 energy_kwh: float | None, pack_c: float | None,
+                 coolant_c: float | None, volt: float | None,
                  has_458: bool) -> None:
   last = dict(state.get("last")) if isinstance(state.get("last"), dict) else {}
+  for legacy_key in ("full_kwh", "health_pct", "date"):
+    last.pop(legacy_key, None)
   if _is_finite_num(soc):
     last["soc"] = round(float(soc), 1)
   if soc_src in ("disp", "bms"):
     last["soc_src"] = soc_src
   if _is_finite_num(energy_kwh):
     last["energy"] = round(float(energy_kwh), 1)
-  if _is_finite_num(est_full):
-    last["full_kwh"] = round(float(est_full), 2)
-  if _is_finite_num(est_pct):
-    last["health_pct"] = round(float(est_pct), 1)
-  elif est_full is not None:
-    last.pop("health_pct", None)
   if _is_finite_num(pack_c):
     last["pack_c"] = round(float(pack_c), 1)
   if _is_finite_num(coolant_c):
@@ -355,36 +268,13 @@ def _update_last(state: dict, wall_now: float, soc: float | None, soc_src: str |
   if _is_finite_num(volt):
     last["volt"] = round(float(volt), 1)
   last["has_458"] = bool(has_458 or last.get("has_458", False))
-  if _is_finite_num(wall_now) and wall_now >= MIN_VALID_WALL_TIME:
-    last["date"] = datetime.fromtimestamp(float(wall_now), timezone.utc).strftime("%Y-%m-%d")
   state["last"] = last
   _LIVE["dirty"] = True
 
 
-def _build_charts(daily: dict, rated_kwh: float) -> tuple[list[float], list[float], list[tuple[str, dict]]]:
-  entries = []
-  for key in sorted(k for k in daily if isinstance(k, str) and isinstance(daily[k], dict)):
-    rec = daily[key]
-    if _is_finite_num(rec.get("k")):
-      entries.append((key, rec))
-  tail = entries[-MAX_CHART_POINTS:]
-  kwh_chart = [round(float(rec["k"]), 2) for _, rec in tail]
-  health_chart = []
-  for _, rec in tail:
-    pct = float(rec["k"]) / rated_kwh * 100.0
-    if MIN_HEALTH_PCT <= pct <= MAX_HEALTH_PCT:
-      health_chart.append(round(pct, 1))
-  return health_chart, kwh_chart, entries
-
-
 def _signal_status(live: dict) -> str:
-  if not (live["seen_24c"] or live["seen_458"] or live["seen_24b"] or live["seen_07a"]):
+  if not (live["seen_458"] or live["seen_24c"] or live["seen_07a"] or live["seen_24b"]):
     return "Waiting for bus-0 CAN frames"
-  _, soc_src = _active_soc(live)
-  if live["seen_24c"]:
-    s24c = f"OK({soc_src})" if soc_src else "INV"
-  else:
-    s24c = "NONE"
   if live["seen_458"]:
     if live["energy_zero_ignored"]:
       s458 = "ZERO"
@@ -394,9 +284,14 @@ def _signal_status(live: dict) -> str:
       s458 = "INV"
   else:
     s458 = "NONE"
-  s24b = "OK" if _is_finite_num(live["coolant_c"]) else ("INV" if live["seen_24b"] else "NONE")
+  _, soc_src = _active_soc(live)
+  if live["seen_24c"]:
+    s24c = f"OK({soc_src})" if soc_src else "INV"
+  else:
+    s24c = "NONE"
   s07a = "OK" if _is_finite_num(live["volt"]) else ("INV" if live["seen_07a"] else "NONE")
-  parts = [f"0x24C:{s24c}", f"0x458:{s458}", f"0x24B:{s24b}", f"0x07A:{s07a}"]
+  s24b = "OK" if _is_finite_num(live["coolant_c"]) else ("INV" if live["seen_24b"] else "NONE")
+  parts = [f"0x458:{s458}", f"0x24C:{s24c}", f"0x07A:{s07a}", f"0x24B:{s24b}"]
   if _is_finite_num(live["volt"]):
     parts.append(f"{live['volt']:.0f}V")
   if live["stale"]:
@@ -407,7 +302,6 @@ def _signal_status(live: dict) -> str:
 def _format_output(context) -> dict:
   settings = context.settings if isinstance(context.settings, dict) else {}
   state = context.state if isinstance(context.state, dict) else {}
-  daily = state.get("daily") if isinstance(state.get("daily"), dict) else {}
   last = state.get("last") if isinstance(state.get("last"), dict) else {}
   rated_kwh = _rated_pack_kwh(settings)
   show_soc_pct = bool(settings.get("roadShowSocPct", False))
@@ -420,36 +314,14 @@ def _format_output(context) -> dict:
 
   soc = live_soc if (use_live and live_soc is not None) else last.get("soc")
   soc_src = live_soc_src if (use_live and live_soc is not None) else last.get("soc_src")
-  energy = live_energy if (use_live and live_energy is not None) else (None if (use_live and live_soc is not None) else last.get("energy"))
+  energy = live_energy if (use_live and live_energy is not None) else (
+    None if (use_live and live_soc is not None) else last.get("energy")
+  )
   pack_c = _LIVE["pack_c"] if (use_live and _LIVE["pack_c"] is not None) else last.get("pack_c")
   volt = _LIVE["volt"] if (use_live and _LIVE["volt"] is not None) else last.get("volt")
   has_458 = bool(_is_finite_num(live_energy) or (not use_live and last.get("has_458")))
 
-  health_chart, kwh_chart, entries = _build_charts(daily, rated_kwh)
-  latest_full = entries[-1][1]["k"] if entries else last.get("full_kwh")
-
-  est_full_live, est_pct_live, out_of_range_live = _compute_estimate(live_energy if use_live else None,
-                                                                      live_soc if use_live else None,
-                                                                      rated_kwh)
-  if est_full_live is not None:
-    est_full = est_full_live
-    est_pct = est_pct_live
-    out_of_range = out_of_range_live
-  elif _is_finite_num(latest_full):
-    est_full = float(latest_full)
-    pct = round(est_full / rated_kwh * 100.0, 1)
-    if MIN_HEALTH_PCT <= pct <= MAX_HEALTH_PCT:
-      est_pct = pct
-      out_of_range = False
-    else:
-      est_pct = None
-      out_of_range = True
-  else:
-    est_full = None
-    est_pct = None
-    out_of_range = False
-
-  # 1) road_kwh (keep concise for max bold legibility on C4 142x42 & C3X 254x72)
+  # 1) road_kwh (concise for bold legibility on C4 142x42 and C3X 254x72)
   if _is_finite_num(energy):
     if show_soc_pct and _is_finite_num(soc):
       road_kwh = f"{float(energy):.1f}kWh {float(soc):.0f}%"
@@ -466,19 +338,7 @@ def _format_output(context) -> dict:
   else:
     road_kwh = "--"
 
-  # 2) road_health (title already reads "Est. SOH")
-  if _is_finite_num(est_pct):
-    road_health = f"{float(est_pct):.1f}%"
-  elif out_of_range and _is_finite_num(est_full):
-    road_health = "Check pack"
-  elif not has_458 and _LIVE["seen_24c"]:
-    road_health = "No 0x458"
-  elif use_live and _is_finite_num(live_energy) and _is_finite_num(live_soc) and float(live_soc) < MIN_EST_SOC_PCT:
-    road_health = "SoC <20%"
-  else:
-    road_health = "--"
-
-  # 3) home_kwh (single priority number)
+  # 2) home_kwh (single priority number)
   if _is_finite_num(energy):
     home_kwh = f"{float(energy):.1f} kWh"
   elif fallback_enabled and _is_finite_num(soc):
@@ -489,17 +349,21 @@ def _format_output(context) -> dict:
   else:
     home_kwh = "--"
 
-  # 4) home_health (single priority number)
-  if _is_finite_num(est_pct):
-    home_health = f"{float(est_pct):.1f}%"
-  elif out_of_range and _is_finite_num(est_full):
-    home_health = "Check pack"
-  elif not has_458 and _LIVE["seen_24c"]:
-    home_health = "No 0x458"
-  else:
-    home_health = "--"
+  # 3) home_pack (short tap-to-expand readout, <= 24 chars for C4/C3X)
+  temp_txt = _temp_str(pack_c, settings)
+  pack_parts = []
+  if _is_finite_num(soc) and _is_finite_num(pack_c):
+    pack_parts.append(f"{float(soc):.0f}%")
+    pack_parts.append(temp_txt)
+  elif _is_finite_num(soc):
+    pack_parts.append(f"{float(soc):.0f}% SoC")
+  elif _is_finite_num(pack_c):
+    pack_parts.append(temp_txt)
+  elif _is_finite_num(volt):
+    pack_parts.append(f"{float(volt):.0f}V")
+  home_pack = " | ".join(pack_parts) if pack_parts else "Waiting CAN"
 
-  # 5) galaxy_kwh (2.5rem bold hero readout)
+  # 4) galaxy_kwh (2.5rem bold hero readout)
   if _is_finite_num(energy):
     galaxy_kwh = f"{float(energy):.1f} kWh"
   elif fallback_enabled and _is_finite_num(soc):
@@ -510,67 +374,37 @@ def _format_output(context) -> dict:
   else:
     galaxy_kwh = "--"
 
-  # 6) galaxy_soh (2.5rem bold hero readout above sparkline)
-  if _is_finite_num(est_pct):
-    galaxy_soh = f"{float(est_pct):.1f}%"
-  elif out_of_range and _is_finite_num(est_full):
-    galaxy_soh = "Check pack"
-  elif not has_458 and _LIVE["seen_24c"]:
-    galaxy_soh = "No 0x458"
-  else:
-    galaxy_soh = "--"
-
-  # 7) galaxy_details (secondary telemetry moved off the hero numbers)
-  temp_txt = _temp_str(pack_c, settings)
+  # 5) galaxy_details (secondary pack telemetry)
   detail_parts = []
   if _is_finite_num(soc):
     src_suffix = f" {soc_src}" if soc_src in ("disp", "bms") else " SoC"
     detail_parts.append(f"{float(soc):.1f}%{src_suffix}")
-  if out_of_range and _is_finite_num(est_full):
-    detail_parts.append(f"Check pack: {float(est_full):.1f}/{rated_kwh:.0f} kWh")
-  elif _is_finite_num(est_full):
-    detail_parts.append(f"{float(est_full):.1f}/{rated_kwh:.0f} kWh")
-  elif not has_458 and _LIVE["seen_24c"]:
-    detail_parts.append("no 0x458 (SoH needs UDS 0x490C)")
+  if not has_458 and _LIVE["seen_24c"]:
+    if fallback_enabled:
+      detail_parts.append(f"~est ({rated_kwh:.0f} kWh pack)")
+    else:
+      detail_parts.append("0x458 absent")
   if _is_finite_num(pack_c):
     detail_parts.append(temp_txt)
   if _is_finite_num(volt):
     detail_parts.append(f"{float(volt):.0f}V")
-  galaxy_details = " | ".join(detail_parts) if detail_parts else f"Waiting for bus-0 CAN ({rated_kwh:.0f} kWh pack)"
+  galaxy_details = " | ".join(detail_parts) if detail_parts else "Waiting for bus-0 CAN"
 
-  # 8) signal_status
+  # 6) signal_status
   signal_status = _signal_status(_LIVE)
-
-  # 9) daily_summary (concise hero readout on galaxy_history)
-  days = len(entries)
-  if days >= 1:
-    last_k = entries[-1][1]["k"]
-    pct = float(last_k) / rated_kwh * 100.0
-    if MIN_HEALTH_PCT <= pct <= MAX_HEALTH_PCT:
-      daily_summary = f"{float(last_k):.1f} kWh ({pct:.1f}%) | {days}d"
-    else:
-      daily_summary = f"{float(last_k):.1f} kWh ({days}d)"
-  else:
-    daily_summary = "0 days logged"
 
   return {
     "road_kwh": _clamp_str(road_kwh),
-    "road_health": _clamp_str(road_health),
     "home_kwh": _clamp_str(home_kwh),
-    "home_health": _clamp_str(home_health),
+    "home_pack": _clamp_str(home_pack, limit=24),
     "galaxy_kwh": _clamp_str(galaxy_kwh),
-    "galaxy_soh": _clamp_str(galaxy_soh),
     "galaxy_details": _clamp_str(galaxy_details),
     "signal_status": _clamp_str(signal_status),
-    "daily_summary": _clamp_str(daily_summary),
-    "health_chart": health_chart,
-    "kwh_chart": kwh_chart,
   }
 
 
 def handle(event, data, context):
   now_mono = time.monotonic()
-  wall_now = time.time()
 
   if event == "startup":
     _reset_live()
@@ -578,43 +412,25 @@ def handle(event, data, context):
     _LIVE["last_output"] = out
     return out
 
-  if event == "action":
-    if isinstance(data, dict) and data.get("id") == "clear_log":
-      context.state["daily"] = {}
-      context.state.pop("last", None)
-      _reset_live()
-      _prune_and_save(context, now_mono)
-      out = _format_output(context)
-      _LIVE["last_output"] = out
-      return out
-    return None
-
   if event == "can":
     frames = data.get("frames") if isinstance(data, dict) else None
     if _parse_can_batch(frames, _LIVE):
       _LIVE["last_can_mono"] = now_mono
       _LIVE["stale"] = False
-      settings = context.settings if isinstance(context.settings, dict) else {}
-      rated_kwh = _rated_pack_kwh(settings)
       soc, soc_src = _active_soc(_LIVE)
       energy = _LIVE["energy_kwh"]
-      est_full, est_pct, _ = _compute_estimate(energy, soc, rated_kwh)
-      is_new_date = _record_daily(context, wall_now, soc, energy, est_full, est_pct, _LIVE["pack_c"])
       _update_last(
         context.state,
-        wall_now,
         soc,
         soc_src,
         energy,
-        est_full,
-        est_pct,
         _LIVE["pack_c"],
         _LIVE["coolant_c"],
         _LIVE["volt"],
         _is_finite_num(energy),
       )
-      if _LIVE["dirty"] and (is_new_date or _LIVE["last_save_mono"] is None or now_mono - _LIVE["last_save_mono"] >= SAVE_INTERVAL_S):
-        _prune_and_save(context, now_mono)
+      if _LIVE["dirty"] and (_LIVE["last_save_mono"] is None or now_mono - _LIVE["last_save_mono"] >= SAVE_INTERVAL_S):
+        _save_state(context, now_mono)
     out = _format_output(context)
     if out == _LIVE["last_output"]:
       return None
@@ -625,7 +441,7 @@ def handle(event, data, context):
     if _LIVE["last_can_mono"] is not None and now_mono - _LIVE["last_can_mono"] > STALE_AFTER_S:
       _LIVE["stale"] = True
     if _LIVE["dirty"] and (_LIVE["last_save_mono"] is None or now_mono - _LIVE["last_save_mono"] >= SAVE_INTERVAL_S):
-      _prune_and_save(context, now_mono)
+      _save_state(context, now_mono)
     out = _format_output(context)
     if out == _LIVE["last_output"]:
       return None
@@ -634,7 +450,7 @@ def handle(event, data, context):
 
   if event == "offroad":
     if _LIVE["dirty"]:
-      _prune_and_save(context, now_mono)
+      _save_state(context, now_mono)
     out = _format_output(context)
     _LIVE["last_output"] = out
     return out

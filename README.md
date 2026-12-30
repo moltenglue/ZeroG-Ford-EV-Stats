@@ -15,10 +15,11 @@ It reads **receive-only passive bus-0 CAN frames** to display subtle kWh remaini
 - **Source shorthand:** `moltenglue/ZeroG-Ford-EV-Stats` *(because the repository is named `ZeroG-Ford-EV-Stats` rather than `ZeroG`, add it with the full `owner/repo` shorthand in StarPilot Galaxy → ZeroG → Sources)*
 - **Package ID:** `ford-ev-stats`
 - **Author:** `moltenglue`
-- **Version:** `0.1.0`
+- **Version:** `0.2.0`
 - **Catalog format:** `12` (`Extensions: 1`, `Studio: 1`)
 - **Access:** `actions`, `can`, `display`, `python`, `storage` (receive-only; no CAN transmit, no driving hooks, no network access)
-- **Files:** `modules/ford-ev-stats/files/extension/service.py`
+- **Layout:** Prioritizes bold, uncluttered **current kWh remaining** and **Est. SOH (%)** numbers (`font: "bold"`) onroad, on Home, and as Galaxy hero cards; secondary telemetry (SoC %, pack temp, voltage, full/rated kWh) lives in **Pack Details**.
+- **Files:** `modules/ford-ev-stats/files/extension/service.py`, `modules/ford-ev-stats/files/pictures/{onroad_ui,galaxy_dashboard,galaxy_settings}.jpg`
 - **Tooling credit:** Built with ZeroG tooling from [firestar5683/ZeroG](https://github.com/firestar5683/ZeroG).
 - **Status:** Experimental — validated offline against StarPilot `testing` (`850d6cdef460a3fc6baa41c0bcaf5efb59fa38bd`). Not yet tested on physical vehicles (no `testedOn` entry).
 
@@ -60,13 +61,13 @@ Open **Galaxy → ZeroG → Installed → Ford EV Stats** (or the module's Galax
 | Setting ID | Type | Default | Purpose |
 |---|---|---|---|
 | `enableService` | toggle | `true` | Enable/disable bus-0 CAN monitoring and daily logging |
-| `showRoadKwh` | toggle | `true` | Show compact left-side road card (`kWh` + optional `SoC%`) |
-| `showRoadHealth` | toggle | `true` | Show compact right-side road card (`Est. Health`) |
+| `showRoadKwh` | toggle | `true` | Show compact left-side bold road card (`kWh` remaining) |
+| `showRoadHealth` | toggle | `true` | Show compact right-side bold road card (`Est. SOH %`) |
 | `showHomeWidget` | toggle | `true` | Show compact tile on comma Home screen |
-| `showGalaxyDashboard` | toggle | `true` | Show Galaxy summary cards, signal status, and 64-day charts |
+| `showGalaxyDashboard` | toggle | `true` | Show Galaxy hero cards, `Pack Details`, signal status, and 64-day charts |
 | `packProfile` | select | `F-150 Lightning ER (131 kWh)` | Rated usable kWh (`131`, `123`, `98`, `91`, `72`, `70`, or `Custom`) |
 | `customPackKwh` | slider | `131` | Custom usable pack size (`50–160 kWh`) when `packProfile` is `Custom` |
-| `roadShowSocPct` | toggle | `true` | Show rounded SoC% beside kWh on the compact road card |
+| `roadShowSocPct` | toggle | `false` | Optionally append rounded SoC% beside kWh on the compact road card |
 | `tempUnit` | select | `F` | Pack temperature unit (`F` or `C`) in Home/Galaxy |
 | `estimateKwhFallback` | toggle | `false` | Opt-in `~kWh` estimate from `SoC × rated pack` when `0x458` is absent |
 

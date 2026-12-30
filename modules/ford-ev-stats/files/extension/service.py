@@ -410,7 +410,7 @@ def _format_output(context) -> dict:
   daily = state.get("daily") if isinstance(state.get("daily"), dict) else {}
   last = state.get("last") if isinstance(state.get("last"), dict) else {}
   rated_kwh = _rated_pack_kwh(settings)
-  show_soc_pct = bool(settings.get("roadShowSocPct", True))
+  show_soc_pct = bool(settings.get("roadShowSocPct", False))
   fallback_enabled = bool(settings.get("estimateKwhFallback", False))
 
   live_soc, live_soc_src = _active_soc(_LIVE)
@@ -422,11 +422,11 @@ def _format_output(context) -> dict:
   soc_src = live_soc_src if (use_live and live_soc is not None) else last.get("soc_src")
   energy = live_energy if (use_live and live_energy is not None) else (None if (use_live and live_soc is not None) else last.get("energy"))
   pack_c = _LIVE["pack_c"] if (use_live and _LIVE["pack_c"] is not None) else last.get("pack_c")
+  volt = _LIVE["volt"] if (use_live and _LIVE["volt"] is not None) else last.get("volt")
   has_458 = bool(_is_finite_num(live_energy) or (not use_live and last.get("has_458")))
 
   health_chart, kwh_chart, entries = _build_charts(daily, rated_kwh)
   latest_full = entries[-1][1]["k"] if entries else last.get("full_kwh")
-  latest_date = entries[-1][0] if entries else last.get("date")
 
   est_full_live, est_pct_live, out_of_range_live = _compute_estimate(live_energy if use_live else None,
                                                                       live_soc if use_live else None,
@@ -449,7 +449,7 @@ def _format_output(context) -> dict:
     est_pct = None
     out_of_range = False
 
-  # 1) road_kwh (keep concise for C4 142x42 card)
+  # 1) road_kwh (keep concise for max bold legibility on C4 142x42 & C3X 254x72)
   if _is_finite_num(energy):
     if show_soc_pct and _is_finite_num(soc):
       road_kwh = f"{float(energy):.1f}kWh {float(soc):.0f}%"
@@ -462,91 +462,105 @@ def _format_output(context) -> dict:
     else:
       road_kwh = f"~{est_rem:.1f} kWh"
   elif _is_finite_num(soc):
-    road_kwh = f"{float(soc):.1f}% SoC"
+    road_kwh = f"{float(soc):.0f}% SoC"
   else:
     road_kwh = "--"
 
-  # 2) road_health
+  # 2) road_health (title already reads "Est. SOH")
   if _is_finite_num(est_pct):
-    road_health = f"{float(est_pct):.1f}% est"
+    road_health = f"{float(est_pct):.1f}%"
   elif out_of_range and _is_finite_num(est_full):
     road_health = "Check pack"
   elif not has_458 and _LIVE["seen_24c"]:
     road_health = "No 0x458"
   elif use_live and _is_finite_num(live_energy) and _is_finite_num(live_soc) and float(live_soc) < MIN_EST_SOC_PCT:
-    road_health = "Need >=20%"
+    road_health = "SoC <20%"
   else:
     road_health = "--"
 
+  # 3) home_kwh (single priority number)
+  if _is_finite_num(energy):
+    home_kwh = f"{float(energy):.1f} kWh"
+  elif fallback_enabled and _is_finite_num(soc):
+    est_rem = rated_kwh * (float(soc) / 100.0)
+    home_kwh = f"~{est_rem:.1f} kWh"
+  elif _is_finite_num(soc):
+    home_kwh = f"{float(soc):.0f}% SoC"
+  else:
+    home_kwh = "--"
+
+  # 4) home_health (single priority number)
+  if _is_finite_num(est_pct):
+    home_health = f"{float(est_pct):.1f}%"
+  elif out_of_range and _is_finite_num(est_full):
+    home_health = "Check pack"
+  elif not has_458 and _LIVE["seen_24c"]:
+    home_health = "No 0x458"
+  else:
+    home_health = "--"
+
+  # 5) galaxy_kwh (2.5rem bold hero readout)
+  if _is_finite_num(energy):
+    galaxy_kwh = f"{float(energy):.1f} kWh"
+  elif fallback_enabled and _is_finite_num(soc):
+    est_rem = rated_kwh * (float(soc) / 100.0)
+    galaxy_kwh = f"~{est_rem:.1f} kWh"
+  elif _is_finite_num(soc):
+    galaxy_kwh = f"{float(soc):.1f}% SoC"
+  else:
+    galaxy_kwh = "--"
+
+  # 6) galaxy_soh (2.5rem bold hero readout above sparkline)
+  if _is_finite_num(est_pct):
+    galaxy_soh = f"{float(est_pct):.1f}%"
+  elif out_of_range and _is_finite_num(est_full):
+    galaxy_soh = "Check pack"
+  elif not has_458 and _LIVE["seen_24c"]:
+    galaxy_soh = "No 0x458"
+  else:
+    galaxy_soh = "--"
+
+  # 7) galaxy_details (secondary telemetry moved off the hero numbers)
   temp_txt = _temp_str(pack_c, settings)
-  # 3) home_kwh
-  if _is_finite_num(energy) and _is_finite_num(soc):
-    home_kwh = f"{float(energy):.1f} kWh ({float(soc):.0f}%)"
-  elif fallback_enabled and _is_finite_num(soc):
-    est_rem = rated_kwh * (float(soc) / 100.0)
-    home_kwh = f"~{est_rem:.1f} kWh ({float(soc):.0f}%)"
-  elif _is_finite_num(soc):
-    home_kwh = f"{float(soc):.1f}% SoC"
-  else:
-    home_kwh = "No EV data yet"
-
-  # 4) home_health
-  if _is_finite_num(est_pct) and _is_finite_num(est_full):
-    home_health = f"{float(est_pct):.1f}% est ({float(est_full):.1f} kWh)"
-  elif out_of_range and _is_finite_num(est_full):
-    home_health = f"Check pack ({float(est_full):.1f} kWh)"
+  detail_parts = []
+  if _is_finite_num(soc):
+    src_suffix = f" {soc_src}" if soc_src in ("disp", "bms") else " SoC"
+    detail_parts.append(f"{float(soc):.1f}%{src_suffix}")
+  if out_of_range and _is_finite_num(est_full):
+    detail_parts.append(f"Check pack: {float(est_full):.1f}/{rated_kwh:.0f} kWh")
+  elif _is_finite_num(est_full):
+    detail_parts.append(f"{float(est_full):.1f}/{rated_kwh:.0f} kWh")
   elif not has_458 and _LIVE["seen_24c"]:
-    home_health = "No 0x458 energy broadcast"
-  else:
-    home_health = "Waiting for >=20% SoC + 0x458"
+    detail_parts.append("no 0x458 (SoH needs UDS 0x490C)")
+  if _is_finite_num(pack_c):
+    detail_parts.append(temp_txt)
+  if _is_finite_num(volt):
+    detail_parts.append(f"{float(volt):.0f}V")
+  galaxy_details = " | ".join(detail_parts) if detail_parts else f"Waiting for bus-0 CAN ({rated_kwh:.0f} kWh pack)"
 
-  # 5) galaxy_soc
-  src_suffix = f" {soc_src}" if soc_src in ("disp", "bms") else ""
-  if _is_finite_num(energy) and _is_finite_num(soc):
-    galaxy_soc = f"{float(energy):.1f} kWh | {float(soc):.1f}%{src_suffix} | {temp_txt}"
-  elif fallback_enabled and _is_finite_num(soc):
-    est_rem = rated_kwh * (float(soc) / 100.0)
-    galaxy_soc = f"~{est_rem:.1f} kWh est | {float(soc):.1f}%{src_suffix} | {temp_txt}"
-  elif _is_finite_num(soc):
-    galaxy_soc = f"{float(soc):.1f}% SoC{src_suffix} | {temp_txt} | no 0x458"
-  else:
-    galaxy_soc = f"Waiting for bus-0 CAN ({rated_kwh:.0f} kWh pack)"
-
-  # 6) galaxy_health
-  if _is_finite_num(est_pct) and _is_finite_num(est_full):
-    galaxy_health = f"{float(est_pct):.1f}% est ({float(est_full):.1f}/{rated_kwh:.0f} kWh)"
-  elif out_of_range and _is_finite_num(est_full):
-    galaxy_health = f"Check pack: {float(est_full):.1f} kWh vs {rated_kwh:.0f} kWh preset"
-  elif not has_458 and _LIVE["seen_24c"]:
-    galaxy_health = "No 0x458 energy signal (SoH needs UDS 0x490C)"
-  else:
-    galaxy_health = "Passive est. pending (>=20% SoC + 0x458)"
-
-  # 7) signal_status
+  # 8) signal_status
   signal_status = _signal_status(_LIVE)
 
-  # 8) daily_summary
+  # 9) daily_summary (concise hero readout on galaxy_history)
   days = len(entries)
   if days >= 1:
     last_k = entries[-1][1]["k"]
-    last_t = entries[-1][1].get("t")
-    last_t_txt = f" | {_temp_str(last_t, settings)}" if _is_finite_num(last_t) else ""
-    pct_txt = ""
     pct = float(last_k) / rated_kwh * 100.0
     if MIN_HEALTH_PCT <= pct <= MAX_HEALTH_PCT:
-      pct_txt = f" ({pct:.1f}%)"
-    day_word = "day" if days == 1 else "days"
-    daily_summary = f"{days} {day_word} logged | last {latest_date}: {float(last_k):.1f} kWh{pct_txt}{last_t_txt}"
+      daily_summary = f"{float(last_k):.1f} kWh ({pct:.1f}%) | {days}d"
+    else:
+      daily_summary = f"{float(last_k):.1f} kWh ({days}d)"
   else:
-    daily_summary = "0 days logged (passive est., not UDS 0x490C SoH)"
+    daily_summary = "0 days logged"
 
   return {
     "road_kwh": _clamp_str(road_kwh),
     "road_health": _clamp_str(road_health),
     "home_kwh": _clamp_str(home_kwh),
     "home_health": _clamp_str(home_health),
-    "galaxy_soc": _clamp_str(galaxy_soc),
-    "galaxy_health": _clamp_str(galaxy_health),
+    "galaxy_kwh": _clamp_str(galaxy_kwh),
+    "galaxy_soh": _clamp_str(galaxy_soh),
+    "galaxy_details": _clamp_str(galaxy_details),
     "signal_status": _clamp_str(signal_status),
     "daily_summary": _clamp_str(daily_summary),
     "health_chart": health_chart,

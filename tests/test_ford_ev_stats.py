@@ -149,8 +149,15 @@ class FordEvStatsTest(unittest.TestCase):
       out = self.svc.handle("can", {"frames": frames}, ctx)
       self.check_contract(out)
 
-      self.assertEqual(out["road_kwh"], "92.5kWh 72%")
-      self.assertEqual(out["road_health"], "98.0% est")
+      self.assertEqual(out["road_kwh"], "92.5 kWh")
+      self.assertEqual(out["road_health"], "98.0%")
+      self.assertEqual(out["home_kwh"], "92.5 kWh")
+      self.assertEqual(out["home_health"], "98.0%")
+      self.assertEqual(out["galaxy_kwh"], "92.5 kWh")
+      self.assertEqual(out["galaxy_soh"], "98.0%")
+      self.assertIn("72.0% disp", out["galaxy_details"])
+      self.assertIn("128.4/131 kWh", out["galaxy_details"])
+      self.assertIn("398V", out["galaxy_details"])
       self.assertIn("0x24C:OK(disp)", out["signal_status"])
       self.assertIn("0x458:OK", out["signal_status"])
       self.assertIn("398V", out["signal_status"])
@@ -187,8 +194,9 @@ class FordEvStatsTest(unittest.TestCase):
       ]
       out = self.svc.handle("can", {"frames": mache_frames}, ctx)
       self.check_contract(out)
-      self.assertEqual(out["road_kwh"], "68.5% SoC")
+      self.assertEqual(out["road_kwh"], "68% SoC")
       self.assertEqual(out["road_health"], "No 0x458")
+      self.assertIn("no 0x458", out["galaxy_details"])
       self.assertIn("0x24C:OK(bms)", out["signal_status"])
       self.assertIn("0x458:ZERO", out["signal_status"])
       self.assertNotIn("daily", ctx.state)
@@ -200,7 +208,7 @@ class FordEvStatsTest(unittest.TestCase):
       self.svc.handle("startup", {}, ctx)
       out = self.svc.handle("can", {"frames": [make_24c(soc_bms=50.0, raw_disp=0, pack_c=18.0)]}, ctx)
       self.check_contract(out)
-      self.assertEqual(out["road_kwh"], "~45.5kWh 50%")
+      self.assertEqual(out["road_kwh"], "~45.5 kWh")
       self.assertEqual(out["road_health"], "No 0x458")
       self.assertNotIn("daily", ctx.state)
 
@@ -212,14 +220,14 @@ class FordEvStatsTest(unittest.TestCase):
         self.svc.handle("startup", {}, ctx)
         out = self.svc.handle("can", {"frames": [make_24c(soc_disp=80.0), make_458(rated * 0.80)]}, ctx)
         self.check_contract(out)
-        self.assertEqual(out["road_health"], "100.0% est", profile)
+        self.assertEqual(out["road_health"], "100.0%", profile)
 
     # Custom slider
     ctx = FakeContext(dict(self.defaults, packProfile="Custom (use slider below)", customPackKwh=100))
     with mock.patch.object(self.svc.time, "time", return_value=1767052800.0):
       self.svc.handle("startup", {}, ctx)
       out = self.svc.handle("can", {"frames": [make_24c(soc_disp=50.0), make_458(48.0)]}, ctx)
-      self.assertEqual(out["road_health"], "96.0% est")
+      self.assertEqual(out["road_health"], "96.0%")
 
     # Wrong preset: Lightning ER energy (128 kWh full) on Mach-E SR NCM (70 kWh) -> >115%
     ctx = FakeContext(dict(self.defaults, packProfile="Mustang Mach-E SR NCM (70 kWh)"))
@@ -228,7 +236,8 @@ class FordEvStatsTest(unittest.TestCase):
       out = self.svc.handle("can", {"frames": [make_24c(soc_disp=80.0), make_458(102.4)]}, ctx)
       self.check_contract(out)
       self.assertEqual(out["road_health"], "Check pack")
-      self.assertIn("Check pack", out["galaxy_health"])
+      self.assertEqual(out["galaxy_soh"], "Check pack")
+      self.assertIn("Check pack", out["galaxy_details"])
       self.assertAlmostEqual(ctx.state["daily"]["2025-12-30"]["k"], 128.0, places=1)
       self.assertNotIn("h", ctx.state["daily"]["2025-12-30"])
 
@@ -259,7 +268,7 @@ class FordEvStatsTest(unittest.TestCase):
       self.assertEqual(ctx.saves, 2)
       self.assertEqual(out["kwh_chart"], [129.0, 127.0])
       self.assertEqual(len(out["health_chart"]), 2)
-      self.assertIn("2 days logged", out["daily_summary"])
+      self.assertIn("| 2d", out["daily_summary"])
 
   def test_unsynced_clock_guard(self):
     ctx = FakeContext(self.defaults)
@@ -267,7 +276,7 @@ class FordEvStatsTest(unittest.TestCase):
       self.svc.handle("startup", {}, ctx)
       out = self.svc.handle("can", {"frames": [make_24c(soc_disp=70.0), make_458(90.0)]}, ctx)
       self.check_contract(out)
-      self.assertEqual(out["road_kwh"], "90.0kWh 70%")
+      self.assertEqual(out["road_kwh"], "90.0 kWh")
       self.assertNotIn("daily", ctx.state)
       self.assertNotIn("date", ctx.state.get("last", {}))
 
@@ -315,14 +324,14 @@ class FordEvStatsTest(unittest.TestCase):
       self.assertEqual(out["road_kwh"], "--")
 
   def test_temp_unit_and_stale_and_offroad(self):
-    ctx = FakeContext(dict(self.defaults, tempUnit="C", roadShowSocPct=False))
+    ctx = FakeContext(dict(self.defaults, tempUnit="C", roadShowSocPct=True))
     with mock.patch.object(self.svc.time, "time", return_value=1767052800.0), \
          mock.patch.object(self.svc.time, "monotonic", return_value=10.0):
       self.svc.handle("startup", {}, ctx)
       out = self.svc.handle("can", {"frames": [make_24c(soc_disp=70.0, pack_c=22.0), make_458(90.0)]}, ctx)
       self.check_contract(out)
-      self.assertEqual(out["road_kwh"], "90.0 kWh")
-      self.assertIn("22C", out["galaxy_soc"])
+      self.assertEqual(out["road_kwh"], "90.0kWh 70%")
+      self.assertIn("22C", out["galaxy_details"])
     with mock.patch.object(self.svc.time, "time", return_value=1767052845.0), \
          mock.patch.object(self.svc.time, "monotonic", return_value=55.0):
       out = self.svc.handle("tick", {"time": 55.0}, ctx)
@@ -332,7 +341,7 @@ class FordEvStatsTest(unittest.TestCase):
          mock.patch.object(self.svc.time, "monotonic", return_value=60.0):
       out = self.svc.handle("offroad", {}, ctx)
       self.check_contract(out)
-      self.assertEqual(out["road_kwh"], "90.0 kWh")
+      self.assertEqual(out["road_kwh"], "90.0kWh 70%")
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@
     {
       "id": "ford-ev-stats",
       "name": "Ford EV Stats",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "author": "moltenglue",
       "description": "Subtle EV battery kWh remaining, SoC, and daily estimated usable capacity log for Ford F-150 Lightning and Mustang Mach-E (passive bus-0 CAN).",
       "notes": "Reads passive bus-0 CAN frames (0x24C, 0x458, 0x24B, 0x07A). Energy kWh (0x458) is confirmed on F-150 Lightning in BluePilot and auto-detected on Mach-E. Estimated health is derived from passive usable kWh / SoC and varies with pack temperature; it is not BECM UDS 0x490C reported SoH.",
@@ -28,14 +28,14 @@
           "type": "toggle",
           "label": "Show kWh remaining on road",
           "default": true,
-          "description": "Display a compact kWh remaining (and optional SoC %) card on the left side while driving."
+          "description": "Display a compact kWh remaining card on the left side while driving."
         },
         {
           "id": "showRoadHealth",
           "type": "toggle",
           "label": "Show est. health on road",
           "default": true,
-          "description": "Display a compact estimated usable pack health card on the right side while driving."
+          "description": "Display a compact estimated SOH card on the right side while driving."
         },
         {
           "id": "showHomeWidget",
@@ -81,7 +81,7 @@
           "id": "roadShowSocPct",
           "type": "toggle",
           "label": "Show SoC % beside kWh on road",
-          "default": true,
+          "default": false,
           "description": "Append rounded SoC percentage next to kWh remaining on the compact road card."
         },
         {
@@ -153,8 +153,8 @@
               "position": "left",
               "style": "compact",
               "accent": "#4CD995",
-              "font": "mono",
-              "title": "EV Battery",
+              "font": "bold",
+              "title": "Battery",
               "key": "road_kwh",
               "when": "showRoadKwh",
               "animation": "none"
@@ -165,8 +165,8 @@
               "position": "right",
               "style": "compact",
               "accent": "#6EA8FE",
-              "font": "mono",
-              "title": "Est. Health",
+              "font": "bold",
+              "title": "Est. SOH",
               "key": "road_health",
               "when": "showRoadHealth",
               "animation": "none"
@@ -177,8 +177,8 @@
               "position": "left",
               "style": "compact",
               "accent": "#4CD995",
-              "font": "mono",
-              "title": "EV Battery",
+              "font": "bold",
+              "title": "Battery",
               "key": "home_kwh",
               "open": "home_health",
               "when": "showHomeWidget"
@@ -189,8 +189,8 @@
               "page": "home_health",
               "style": "compact",
               "accent": "#6EA8FE",
-              "font": "mono",
-              "title": "Est. Health",
+              "font": "bold",
+              "title": "Est. SOH",
               "key": "home_health",
               "when": "showHomeWidget"
             },
@@ -199,9 +199,9 @@
               "surface": "galaxy.home",
               "style": "card",
               "accent": "#4CD995",
-              "font": "mono",
-              "title": "EV Battery",
-              "key": "galaxy_soc",
+              "font": "bold",
+              "title": "Battery Remaining",
+              "key": "galaxy_kwh",
               "open": "galaxy_history",
               "when": "showGalaxyDashboard"
             },
@@ -210,11 +210,22 @@
               "surface": "galaxy",
               "style": "card",
               "accent": "#6EA8FE",
-              "font": "mono",
-              "title": "Est. Pack Health (Daily)",
-              "key": "galaxy_health",
+              "font": "bold",
+              "title": "Est. SOH (Daily)",
+              "text": "Passive CAN estimate (not UDS 0x490C)",
+              "key": "galaxy_soh",
               "chart": "health_chart",
               "open": "galaxy_history",
+              "when": "showGalaxyDashboard"
+            },
+            {
+              "id": "galaxy_details",
+              "surface": "galaxy",
+              "style": "compact",
+              "accent": "#4CD995",
+              "font": "normal",
+              "title": "Pack Details",
+              "key": "galaxy_details",
               "when": "showGalaxyDashboard"
             },
             {
@@ -231,10 +242,11 @@
               "id": "galaxy_history",
               "surface": "galaxy",
               "page": "history",
-              "style": "card",
+              "style": "hero",
               "accent": "#6EA8FE",
-              "font": "mono",
+              "font": "bold",
               "title": "Daily Capacity Log",
+              "text": "Passive full-pack kWh daily average",
               "key": "daily_summary",
               "chart": "kwh_chart",
               "action": "clear_log",
@@ -246,23 +258,23 @@
       "files": [
         {
           "path": "extension/service.py",
-          "size": 21864,
-          "sha256": "ad2a23cfe81f7c7803e20f430b9e3dea25f02d93e276d2182d3b7a8c12aa6772"
+          "size": 22058,
+          "sha256": "241f7b7e3e0f8b4fae5caf81eb683cd2e32e9fe20ac88b1368c5d19a2ea22b92"
         },
         {
           "path": "pictures/galaxy_dashboard.jpg",
-          "size": 84485,
-          "sha256": "d0cec2b84a57f05cd867ec06c32d200e92dd1535f5e759293271707add7165fa"
+          "size": 87181,
+          "sha256": "375805330934e87f1e45f5ac2dcc9263b92039719eb0d203bca5128c471c6030"
         },
         {
           "path": "pictures/galaxy_settings.jpg",
-          "size": 95959,
-          "sha256": "22aa98dccb8b803974add0d91290111ff0e7beb029fa9538419d8e1524287349"
+          "size": 95916,
+          "sha256": "3cb933c842d0ce3e48ea12b89fbb7206447207e8afd5a198a2d923bfe7d7640d"
         },
         {
           "path": "pictures/onroad_ui.jpg",
-          "size": 228337,
-          "sha256": "915507a972256d80d70477a0a24b353d6ca167260faf3420a9b080d0ce1440b7"
+          "size": 216968,
+          "sha256": "c2158fddbe5eed1eb2678b7d401c6cb55a6c739d8e36c5cd1c2d0666074616ff"
         }
       ]
     }
